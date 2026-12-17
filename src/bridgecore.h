@@ -85,7 +85,9 @@ private:
     // 可中断的等待：收到中止请求时立即返回 false
     bool Pause(int ms);
     // 记录新消息并按开关交给模型；返回是否真正发起请求；force 用于补发重试，跳过去重
-    bool DispatchMessage(const QString &tail, bool force = false);
+    // accepted 返回实际派发的行（去重命中的旧行已剔除）
+    bool DispatchMessage(const QString &tail, bool force = false,
+                         QStringList *accepted = nullptr);
     void ScheduleNext(bool skipped);
     void ReloadLayoutIfNeeded();
     void LoadState();
@@ -230,7 +232,7 @@ private:
     QString m_lastChange;
     qint64 m_lastListScan = 0;
     QList<QPair<qint64, QString> > m_recentSent;
-    // 最近派发过的内容（会话键+文本 → 时间），画面抖动时防止同一条消息被反复回复
+    // 最近派发过的单行正文指纹（会话键+正文指纹 → 时间），防止同一条消息被反复回复
     QHash<QString, qint64> m_recentDispatch;
     qint64 m_idleSince;
     int m_outstanding = 0;

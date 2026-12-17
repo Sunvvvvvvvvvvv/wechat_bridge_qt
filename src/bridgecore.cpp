@@ -261,6 +261,47 @@ QStringList GroupMessagesForModel(const QStringList &lines)
     return QStringList() << cleaned.join(QLatin1Char('\n'));
 }
 
+// 群聊行「昵称：正文」去掉发送者前缀只留正文
+QString StripSpeakerPrefix(const QString &line)
+{
+    const int full = line.indexOf(QChar(0xFF1A));
+    if (full > 0 && full <= 20)
+        return line.mid(full + 1).trimmed();
+    const int half = line.indexOf(QLatin1Char(':'));
+    if (half > 0 && half <= 20)
+        return line.mid(half + 1).trimmed();
+    return line.trimmed();
+}
+
+// 派发去重用的单行指纹：群聊只看正文，去掉空白标点和发送者昵称，只保留文字数字。
+// 同一条消息被 OCR 读成「东方·：…」或「东方：…」、标点抖动时指纹相同
+QString DedupLineKey(const QString &line, bool group)
+{
+    const QString body = group ? StripSpeakerPrefix(line) : line.trimmed();
+    return MessageParser::CoreChars(body).toLower();
+}
+
+// 自己的长回复被气泡折行拆成多行后，单独一行可能只剩原句的一截（如“帮你留个心。”），
+// 整句相似度不够；这里判断它是不是自己最近某条发言的开头/结尾或较长片段
+bool LooksLikeOwnFragment(const QString &body, const QStringList &recentOwn, bool group)
+{
+    const QString content = group ? StripSpeakerPrefix(body) : body.trimmed();
+    const QString core = MessageParser::CoreChars(content);
+    if (core.size() < 4)
+        return false;
+    for (int i = 0; i < recentOwn.size(); ++i) {
+        const QString sentCore = MessageParser::CoreChars(recentOwn.at(i));
+        if (sentCore.size() < core.size())
+            continue;
+        // 气泡换行只会在开头/结尾截断；落在中间的片段要求更长才认，避免误杀对方的话
+        if (sentCore.startsWith(core) || sentCore.endsWith(core))
+            return true;
+        if (core.size() >= 6 && sentCore.contains(core))
+            return true;
+    }
+    return false;
+}
+
 // 字号比较用文字自身的字体高度，不用带上下留白的检测框高度
 double RowFontHeight(const OcrRow &row)
 {
@@ -1586,16 +1627,13 @@ void BridgeCore::Tick()
                     const QStringList pending = view.isEmpty() ? QStringList() : TrailingUnreplied(view);
                     ClearPendingReplies();
                     QStringList bodies;
-                    QStringList pendingLines;
                     for (int i = 0; i < pending.size(); ++i) {
                         // 单人聊天去掉“对方：”前缀，群聊保留“昵称：”，让模型知道是谁说的
                         const QString body = ViewLineBody(pending.at(i));
                         // 切换后的第一轮不做字数过滤：短消息（“在吗”“嗯”）也要回，
                         // 否则界面会一直显示待回复却始终不动作
-                        if (!MessageParser::CoreChars(body).isEmpty()) {
+                        if (!MessageParser::CoreChars(body).isEmpty())
                             bodies.append(body);
-                            pendingLines.append(pending.at(i));
-                        }
                     }
                     bool replied = false;
                     if (!bodies.isEmpty()) {
@@ -1619,13 +1657,14 @@ void BridgeCore::Tick()
                             const QStringList payloads = GroupMessagesForModel(bodies);
                             QStringList acceptedPending;
                             for (int i = 0; i < payloads.size(); ++i) {
-                                if (!DispatchMessage(payloads.at(i)))
+                                QStringList fresh;
+                                if (!DispatchMessage(payloads.at(i), false, &fresh))
                                     continue;
                                 if (m_chatGroup) {
-                                    acceptedPending += payloads.at(i).split(QLatin1Char('\n'),
-                                                                           Qt::SkipEmptyParts);
+                                    acceptedPending += fresh;
                                 } else {
-                                    acceptedPending += pendingLines;
+                                    for (int j = 0; j < fresh.size(); ++j)
+                                        acceptedPending.append(QStringLiteral("对方：") + fresh.at(j));
                                 }
                                 replied = true;
                             }
@@ -1681,6 +1720,13 @@ void BridgeCore::Tick()
                         QString body = ViewLineBody(line);
                         // 引用我的发言只剔掉引用段，对方真正说的话保留
                         body = StripQuotedSelf(body, owners);
+                        // 自己的长回复折行后，某一截会被 OCR 当成对方昵称下的新消息。
+                        // 和最近自己发过的内容做片段比对，命中就按回声丢掉
+                        if (!body.isEmpty()
+                            && LooksLikeOwnFragment(body, recentOwn, m_chatGroup)) {
+                            echoDropped = true;
+                            continue;
+                        }
                         // 自己刚发的气泡偶尔会漏掉“我：”前缀，或被 OCR 读错/拼进上一块，
                         // 只要这一块里出现自己刚发的内容，就按已回复处理，避免重复派发
                         if (!body.isEmpty()) {
@@ -1713,30 +1759,24 @@ void BridgeCore::Tick()
                     if (!kept.isEmpty()) {
                         // 同一批新消息合并成一次请求，群聊保留每行的发送者前缀，
                         // 由模型决定哪些需要回应，不再按发送者拆成多次回复
-                        QStringList pendingLines;
-                        for (int i = 0; i < kept.size(); ++i) {
-                            const QString one = kept.at(i).trimmed();
-                            if (one.isEmpty())
-                                continue;
-                            pendingLines.append(m_chatGroup ? one : QStringLiteral("对方：") + one);
-                        }
                         const QStringList payloads = GroupMessagesForModel(kept);
                         QStringList acceptedPending;
                         for (int i = 0; i < payloads.size(); ++i) {
-                            if (!DispatchMessage(payloads.at(i)))
+                            QStringList fresh;
+                            if (!DispatchMessage(payloads.at(i), false, &fresh))
                                 continue;
                             if (m_chatGroup) {
-                                acceptedPending += payloads.at(i).split(QLatin1Char('\n'),
-                                                                       Qt::SkipEmptyParts);
+                                acceptedPending += fresh;
                             } else {
-                                acceptedPending += pendingLines;
+                                for (int j = 0; j < fresh.size(); ++j)
+                                    acceptedPending.append(QStringLiteral("对方：") + fresh.at(j));
                             }
                         }
                         // 只有真正派发成功的消息才计入待回复，
                         // 白名单拦截、去重跳过、自动回复关闭时不能把计数挂成 1
                         if (!acceptedPending.isEmpty())
                             AddPendingLines(acceptedPending);
-                    } else if (!tail.isEmpty() && !quoteDropped) {
+                    } else if (!tail.isEmpty() && !quoteDropped && !echoDropped) {
                         EmitLog(QStringLiteral("[SKIP] 新内容像自己发的，未回复"));
                     }
                     if (!m_titleTrusted) {
@@ -1785,8 +1825,10 @@ QStringList BridgeCore::OwnerNames()
 }
 
 // 记录新消息，并在开启自动回复且会话在白名单里时交给模型
-bool BridgeCore::DispatchMessage(const QString &tail, bool force)
+bool BridgeCore::DispatchMessage(const QString &tail, bool force, QStringList *accepted)
 {
+    if (accepted)
+        accepted->clear();
     // 图片、语音、表情包这类消息 OCR 只能读到「昵称：」，正文是空的。
     // 没有可回复的文字就整条丢掉，避免模型凭空生成一条，
     // 结果在输入框里反复粘贴却发不出去。
@@ -1800,7 +1842,6 @@ bool BridgeCore::DispatchMessage(const QString &tail, bool force)
         EmitSkipLog(QStringLiteral("[SKIP] 只有昵称或占位符，没有文字内容，不回复"));
         return false;
     }
-    const QString text = contentLines.join(QLatin1Char('\n'));
     // 标题不可靠时不派发也不记账：m_chat 可能还是上一个会话名，写进 transcript 会污染
     // 错误会话。清掉基线哈希让下一轮重新识别标题，恢复后按屏幕末尾补齐待回消息。
     if (!m_titleTrusted) {
@@ -1810,27 +1851,48 @@ bool BridgeCore::DispatchMessage(const QString &tail, bool force)
         m_lastHash.clear();
         return false;
     }
-    // 画面抖动、OCR 重新分组时，同一段内容会被反复算成“新消息”。
-    // 这里按会话做一次短时间去重，避免对同一条消息连续回好几遍。
+    // 画面抖动、OCR 重新分组时，同一段内容会被反复算成“新消息”；
+    // 群聊里同一条消息还可能因昵称 OCR 写法不同（东方·/东方）或和旧行粘成一批而整批对不上。
+    // 这里按单行正文指纹去重，只把没处理过的行交给模型，避免同一条消息被重复回复。
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    const QString dedupKey = ChatStoreKey(m_chat) + QChar(0x1F) + text.left(200);
-    if (!force) {
-        const auto it = m_recentDispatch.constFind(dedupKey);
-        if (it != m_recentDispatch.constEnd() && nowMs - it.value() < m_adv.dedupWindowMs) {
-            EmitSkipLog(QStringLiteral("[SKIP] 去重窗口内已处理过相同内容，跳过重复派发，%1 字：%2")
-                            .arg(text.size())
-                            .arg(text.left(30)));
-            return false;
-        }
-        if (m_recentDispatch.size() > 200) {
-            for (auto i = m_recentDispatch.begin(); i != m_recentDispatch.end();) {
-                if (nowMs - i.value() > m_adv.dedupWindowMs)
-                    i = m_recentDispatch.erase(i);
-                else
-                    ++i;
+    const QString chatKey = ChatStoreKey(m_chat);
+    QStringList freshLines;
+    QStringList freshKeys;
+    int dropped = 0;
+    for (int i = 0; i < contentLines.size(); ++i) {
+        const QString line = contentLines.at(i);
+        const QString bodyKey = DedupLineKey(line, m_chatGroup);
+        const QString key = bodyKey.size() >= 2
+                                ? chatKey + QChar(0x1F) + bodyKey.left(200)
+                                : QString();
+        if (!force && !key.isEmpty()) {
+            if (freshKeys.contains(key)) {
+                ++dropped;
+                continue;
+            }
+            const auto it = m_recentDispatch.constFind(key);
+            if (it != m_recentDispatch.constEnd() && nowMs - it.value() < m_adv.dedupWindowMs) {
+                ++dropped;
+                continue;
             }
         }
+        freshLines.append(line);
+        if (!key.isEmpty())
+            freshKeys.append(key);
     }
+    if (freshLines.isEmpty()) {
+        const QString batchText = contentLines.join(QLatin1Char('\n'));
+        EmitSkipLog(QStringLiteral("[SKIP] 去重窗口内已处理过相同内容，跳过重复派发，%1 字：%2")
+                        .arg(batchText.size())
+                        .arg(batchText.left(30)));
+        return false;
+    }
+    if (dropped > 0) {
+        EmitLog(QStringLiteral("[SKIP] 已剔除 %1 条去重窗口内处理过的旧消息，只派发 %2 条新消息")
+                    .arg(dropped)
+                    .arg(freshLines.size()));
+    }
+    const QString text = freshLines.join(QLatin1Char('\n'));
     if (!ChatAllowed(m_chat)) {
         EmitSkipLog(QStringLiteral("[SKIP] 会话不在自动回复白名单，%1 字").arg(text.size()));
         emit Notice(QStringLiteral("不在白名单 · %1").arg(m_chat));
@@ -1847,7 +1909,16 @@ bool BridgeCore::DispatchMessage(const QString &tail, bool force)
         // 只有真正交给模型时才记账：标题未识别、白名单拦截、模型关闭时不能占用去重名额，
         // 也不写入收件箱和对话记录，避免未读统计被这些消息污染或 OCR 抖动重复追加
         if (!force) {
-            m_recentDispatch.insert(dedupKey, nowMs);
+            for (int i = 0; i < freshKeys.size(); ++i)
+                m_recentDispatch.insert(freshKeys.at(i), nowMs);
+            if (m_recentDispatch.size() > 400) {
+                for (auto i = m_recentDispatch.begin(); i != m_recentDispatch.end();) {
+                    if (nowMs - i.value() > m_adv.dedupWindowMs)
+                        i = m_recentDispatch.erase(i);
+                    else
+                        ++i;
+                }
+            }
             QJsonObject rec;
             rec.insert(QStringLiteral("ts"),
                        QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")));
@@ -1871,6 +1942,8 @@ bool BridgeCore::DispatchMessage(const QString &tail, bool force)
         // 单人聊天逐条回复，群聊合并连续消息
         emit MessageForModel(m_chat, text, !m_chatGroup);
         EmitLog(QStringLiteral("[PENDING] 已交给模型，%1 字").arg(text.size()));
+        if (accepted)
+            *accepted = freshLines;
         return true;
     }
     return false;
