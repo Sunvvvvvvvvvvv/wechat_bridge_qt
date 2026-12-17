@@ -6,7 +6,7 @@
 #include <QList>
 #include <QString>
 
-// RapidOCR（PP-OCRv4 检测 + 识别）本地推理，依赖 onnxruntime.dll 与模型文件
+// RapidOCR（PP-OCRv5 检测 + 识别）本地推理，依赖 onnxruntime.dll 与模型文件
 class RapidOcr
 {
 public:
