@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- 勾选框选中态的白色对勾，底色由样式表绘制 -->
+  <path d="M3.5 8.5 L6.5 11.5 L12.5 4.5" fill="none" stroke="#ffffff"
+        stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

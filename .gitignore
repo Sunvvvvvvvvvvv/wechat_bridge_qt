@@ -1,0 +1,16 @@
+# 构建产物与 IDE 配置
+build/
+dist/
+.qtcreator/
+
+# 运行时生成的数据（记忆、日志、密钥、窗口标定）
+# data/config.json 现在是默认配置模板并会编进资源，必须提交
+data/layout.json
+data/*.jsonl
+data/memory/
+data/*.bak
+*.log
+
+# 模型与大文件（体积原因，另行分发）
+resources/models/*.onnx
+onnxruntime/

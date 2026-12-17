@@ -1,0 +1,23 @@
+# 把工程内 data/ 作为「种子」铺到 exe 目录：只补缺失的文件，绝不覆盖运行期已改过的配置与记忆。
+# 用法：cmake -DSRC=<工程 data 目录> -DDST=<exe 目录> -P SeedData.cmake
+if(NOT SRC OR NOT DST)
+    message(FATAL_ERROR "SeedData.cmake 需要同时传入 SRC 与 DST")
+endif()
+if(NOT IS_DIRECTORY "${SRC}")
+    return()
+endif()
+
+file(GLOB entries RELATIVE "${SRC}" "${SRC}/*")
+foreach(entry IN LISTS entries)
+    if(IS_DIRECTORY "${SRC}/${entry}")
+        file(MAKE_DIRECTORY "${DST}/${entry}")
+        file(GLOB files RELATIVE "${SRC}/${entry}" "${SRC}/${entry}/*")
+        foreach(name IN LISTS files)
+            if(NOT EXISTS "${DST}/${entry}/${name}")
+                file(COPY "${SRC}/${entry}/${name}" DESTINATION "${DST}/${entry}")
+            endif()
+        endforeach()
+    elseif(NOT EXISTS "${DST}/${entry}")
+        file(COPY "${SRC}/${entry}" DESTINATION "${DST}")
+    endif()
+endforeach()
