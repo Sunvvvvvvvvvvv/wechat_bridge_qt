@@ -873,9 +873,11 @@ QString ModelWorker::BuildSystemPrompt() const
         } else {
         sys += QStringLiteral(
             "\n现在是和本人的私聊，只有本人能看到，以自己身份简短口语化回答。\n"
-            "你是本体，所有群聊和微信私聊里的“你”都由你指挥。本人提出做人要求"
-            "（如“别在群里吵架”）必须写成 rules 存下（默认 groups），reply 简短确认；"
-            "撤销用 remove，不要只口头答应。\n"
+            "你是本体，所有群聊和微信私聊里的“你”都由你指挥。只有本人明确给你立规矩、"
+            "要求你以后在聊天中注意某种言行（如“别在群里吵架”）时才必须写成 rules 存下"
+            "（默认 groups），reply 简短确认；撤销用 remove，不要只口头答应。单纯让你去"
+            "群里传话、通知、解释某事（填 send）不算立规矩，rules 用 []，不要从传话内容或"
+            "临时指示里总结规则。\n"
             "只输出 JSON，不要代码块："
             "{\"reply\":\"回话\",\"owner\":[\"本人长期信息\"],"
             "\"rules\":[{\"action\":\"add或remove\",\"key\":\"短标识\","
@@ -885,7 +887,8 @@ QString ModelWorker::BuildSystemPrompt() const
             "\"forget\":[\"要忘掉的内容\"],"
             "\"mood\":\"情绪\"}\n"
             "本人明确要求“马上去某群说/告诉某人/传个话”时才填 send："
-            "chat 填会话名，text 按原意简短组织，不要加戏；没说清在哪就先在 reply 里问，传话后简短确认。\n"
+            "chat 填会话名，text 按原意简短组织，不要加戏；没说清在哪就先在 reply 里问，传话后简短确认。"
+            "传话只是执行这一次，不要顺便写 rules。\n"
             "没有新信息时 owner/rules/forget 用 []，send 不填，不要编造；手写画像优先，只能补充。\n"
             "rules 默认 groups；点名某群用 chat；明确说“所有聊天/连私聊”才用 all。"
             "remove 填 key 或 rule 原文一个即可。只有本人明确说“忘掉/别记/删掉”才填 forget，"
@@ -1458,6 +1461,12 @@ void ModelWorker::OnReplyFinished(QNetworkReply *reply)
         if (ParseReply(content, &text, &mood, &facts, &selfFacts, nullptr,
                        &ownerFacts, &ruleDrafts, &forget, &send)) {
             text = CleanReply(text);
+            // 传话只是让角色这一次去群里说某句话，不是给角色立规矩：
+            // 模型偶尔会把传话内容总结成言行禁忌，这里直接丢弃本轮的 rules
+            if (!send.chat.isEmpty() && !send.text.isEmpty() && !ruleDrafts.isEmpty()) {
+                emit LogLine(QStringLiteral("[memory] 传话指令不写入言行禁忌，已忽略本轮 rules"));
+                ruleDrafts.clear();
+            }
             // 把实际落盘的禁忌变更回显到日志，本人能立刻确认指令已生效
             const QStringList ruleChanges =
                 m_memory.ApplyOwnerLearning(ownerFacts, ruleDrafts, mood);
