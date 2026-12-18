@@ -187,8 +187,9 @@ bool LooksLikeMeta(const QString &text)
 
 // 微信“引用回复”会把被引用的话一起放进气泡：
 // 新版格式由解析器标成“（引用 原发言人：原话）”；老格式是行内“主人昵称：原话”。
+// 群聊的视图行开头是发送者“昵称：”，不是引用；只有私聊剥掉发送者前缀后行首才可能是引用。
 // 返回去掉对本人引用后对方真正说的话；整条都是引用时返回空
-QString StripQuotedSelf(const QString &line, const QStringList &owners)
+QString StripQuotedSelf(const QString &line, const QStringList &owners, bool hasSpeakerPrefix)
 {
     QString text = line;
     static const QRegularExpression spaces(QStringLiteral("\\s+"));
@@ -247,7 +248,7 @@ QString StripQuotedSelf(const QString &line, const QStringList &owners)
             if (!hit.hasMatch())
                 break;
             const int start = hit.capturedStart();
-            bool quotePos = start == 0;
+            bool quotePos = start == 0 && !hasSpeakerPrefix;
             int pos = start - 1;
             bool mention = false;
             while (pos >= 0 && text.at(pos).isSpace())
@@ -955,21 +956,23 @@ QStringList BridgeCore::TrailingUnreplied(const QString &view)
             break;
         if (LooksLikeMeta(line))
             continue;
-        // 群里以“主人名：”开头的行是我自己发的，说明已经回过，不用再回
+        // 群聊里行首的“昵称：”只是发送者前缀，即使和本人称呼同名也不能当成自己发的
         bool ownLine = false;
-        for (int j = 0; j < owners.size(); ++j) {
-            const QString name = owners.at(j).trimmed();
-            if (name.size() < 2)
-                continue;
-            if (line.startsWith(name + QChar(0xFF1A)) || line.startsWith(name + QLatin1Char(':'))) {
-                ownLine = true;
-                break;
+        if (!m_chatGroup) {
+            for (int j = 0; j < owners.size(); ++j) {
+                const QString name = owners.at(j).trimmed();
+                if (name.size() < 2)
+                    continue;
+                if (line.startsWith(name + QChar(0xFF1A)) || line.startsWith(name + QLatin1Char(':'))) {
+                    ownLine = true;
+                    break;
+                }
             }
         }
         if (ownLine)
             break;
         // 引用我的发言产生的气泡，不算待回复
-        if (StripQuotedSelf(line, owners).isEmpty())
+        if (StripQuotedSelf(line, owners, m_chatGroup).isEmpty())
             continue;
         out.prepend(line);
     }
@@ -1756,7 +1759,7 @@ void BridgeCore::Tick()
                             continue;
                         QString body = ViewLineBody(line);
                         // 引用我的发言只剔掉引用段，对方真正说的话保留
-                        body = StripQuotedSelf(body, owners);
+                        body = StripQuotedSelf(body, owners, m_chatGroup);
                         // 自己的长回复折行后，某一截会被 OCR 当成对方昵称下的新消息。
                         // 和最近自己发过的内容做片段比对，命中就按回声丢掉
                         if (!body.isEmpty()
