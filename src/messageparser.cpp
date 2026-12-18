@@ -509,13 +509,17 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
             const double rowFont = ComparableFontHeight(row);
             const QString name = LooksLikeName(text, rowFont, bodyHeight);
             double belowFont = 0;
+            const QRegularExpressionMatch match = glued.match(text);
             // 字号判断外再确认真实位置：昵称必须紧贴在正文左上方，并且比紧邻下方那行正文更小
             if (!name.isEmpty() && followedByBody(i, row, &belowFont)
                 && belowFont > rowFont * g_tuning.nicknameBelowRatio) {
                 sender = name;
                 continue;
             }
-            const QRegularExpressionMatch match = glued.match(text);
+            // 像昵称但没有紧邻的正文：通常是表情、图片、语音这类没有文字的媒体消息留下的昵称行。
+            // 表情内容不识别，这种只剩昵称的记录直接忽略，避免把昵称当成上一位发送者说的话
+            if (!name.isEmpty() && !match.hasMatch())
+                continue;
             if (match.hasMatch()) {
                 // 粘连行同时包含昵称和正文，行高更接近正文字号；直接拿行高当字号判据会被误拒，
                 // 改用正文字高的 0.8 倍走昵称语义过滤（排除口头语、语气词结尾等）
