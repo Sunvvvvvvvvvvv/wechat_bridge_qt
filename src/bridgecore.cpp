@@ -1547,6 +1547,37 @@ void BridgeCore::Tick()
                         const int groupHint = m_titleTrusted ? (m_chatGroup ? 1 : 0) : -1;
                         std::sort(rows.begin(), rows.end(), MessageParser::RowLess);
                         view = MessageParser::Format(rows, double(confirmed.width()), groupHint);
+                        // 群聊里出现纯英文短行时输出全部行的位置和字高，用于排查英文昵称没被识别的问题
+                        if (groupHint != 0) {
+                            static const QRegularExpression latinWord(
+                                QStringLiteral("^[A-Za-z][A-Za-z._-]{1,13}$"));
+                            bool hasLatinWord = false;
+                            for (int r = 0; r < rows.size(); ++r) {
+                                if (latinWord.match(MessageParser::Tidy(rows.at(r).text)).hasMatch()) {
+                                    hasLatinWord = true;
+                                    break;
+                                }
+                            }
+                            if (hasLatinWord) {
+                                QStringList detail;
+                                for (int r = 0; r < rows.size(); ++r) {
+                                    const OcrRow &row = rows.at(r);
+                                    detail.append(QStringLiteral("\"%1\"(%2,%3-%4,%5 th=%6)")
+                                                      .arg(row.text)
+                                                      .arg(row.x0, 0, 'f', 0)
+                                                      .arg(row.y0, 0, 'f', 0)
+                                                      .arg(row.x1, 0, 'f', 0)
+                                                      .arg(row.y1, 0, 'f', 0)
+                                                      .arg(row.textHeight, 0, 'f', 1));
+                                }
+                                QString viewFlat = view;
+                                viewFlat.replace(QLatin1Char('\n'), QStringLiteral(" ⏎ "));
+                                EmitLog(QStringLiteral("[ocr-rows w=%1] %2 | view=%3")
+                                            .arg(confirmed.width())
+                                            .arg(detail.join(QStringLiteral(" | ")))
+                                            .arg(viewFlat));
+                            }
+                        }
                         QStringList parts;
                         for (int i = 0; i < rows.size(); ++i)
                             parts.append(rows.at(i).text);
