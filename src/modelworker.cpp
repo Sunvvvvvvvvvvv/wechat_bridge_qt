@@ -950,6 +950,8 @@ QString ModelWorker::BuildSystemPrompt() const
                     "wait=对方还在补充，先别插话；"
                     "ignore=明显不是找你的（别人之间的对话、@别人、无关的事、插不上话的闲聊）、"
                     "只是附和/表情/通知/转发、或已经聊完。"
+                    "群聊是多线程的，不是按顺序一问一答：有人会隔几条才回应前面的人或话题，"
+                    "判断时要结合前后多条消息（含历史）的语义，看清在跟谁说、回应哪句，别只看紧邻上一条。"
                     "像真人聊天一样自己判断：群聊里不用每条都回；"
                     "单聊里消息都是直接对你说的，不需要取舍，action 用 reply。"
                     "有本人明令禁止且无法兼顾就 ignore。"
@@ -1139,7 +1141,9 @@ QString ModelWorker::BuildUserPrompt(const PendingGroup &group, QJsonArray *cont
         newLines += group.texts.at(i).split(QLatin1Char('\n'), Qt::SkipEmptyParts).size();
     }
     if (group.group) {
-        prompt += QStringLiteral("提示：这是群聊，上面的消息可能来自不同的人。"
+        prompt += QStringLiteral("提示：这是群聊，上面的消息可能来自不同的人，"
+                                 "也不是按顺序一问一答（有人会隔几条才回复前面的人或话题），"
+                                 "要结合历史和新消息的前后语义判断在跟谁说、回应哪句，别只看紧邻上一条。"
                                  "像真人一样判断要不要接话：和你有关（@你、叫你名字、直接问你、"
                                  "提到你或你刚才说的话），或者你觉得能自然接上、参与进去，再回复；"
                                  "明显是别人之间的对话、@别人、和你无关插不上话的，action 用 ignore。"
@@ -1150,7 +1154,8 @@ QString ModelWorker::BuildUserPrompt(const PendingGroup &group, QJsonArray *cont
                                  "不需要取舍，action 用 reply。\n");
     }
     prompt += QStringLiteral(
-        "只回复上面的「新消息」；历史消息只作上下文，已经处理过，不要再次回复历史里已经聊过的内容。\n"
+        "只回复上面的「新消息」；历史消息只作上下文，已经处理过，不要再次回复历史里已经聊过的内容，"
+        "但新消息可能是在回应历史里的某句话，要结合前后语义理解。\n"
         "请按系统要求只输出 JSON。");
     return prompt;
 }
