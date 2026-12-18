@@ -48,6 +48,34 @@ double RowFontHeight(const OcrRow &row)
     return row.textHeight > 0 ? row.textHeight : (row.y1 - row.y0);
 }
 
+// 纯英文文本的墨迹高度受字母形状影响很大：有大写/上伸字母且带下伸字母（如 Lyric）
+// 时墨迹跨度接近整个 em，甚至比同字号中文还高；全是 x 高度小写字母时又只有一半左右。
+// 这里按字母构成估算 em 高度，再折算成与中文墨迹可比的字高，供昵称字号判断使用。
+double ComparableFontHeight(const OcrRow &row)
+{
+    const double height = RowFontHeight(row);
+    if (height <= 0)
+        return height;
+    static const QRegularExpression cjk(QStringLiteral("[\\x{4e00}-\\x{9fff}]"));
+    static const QRegularExpression latin(QStringLiteral("[A-Za-z]"));
+    if (cjk.match(row.text).hasMatch() || !latin.match(row.text).hasMatch())
+        return height;
+    bool hasTall = false;
+    bool hasDescender = false;
+    const QString tall = QStringLiteral("bdfhklt");
+    const QString descender = QStringLiteral("gjpqy");
+    for (int i = 0; i < row.text.size(); ++i) {
+        const QChar c = row.text.at(i);
+        if (c.isUpper() || tall.contains(c))
+            hasTall = true;
+        else if (descender.contains(c))
+            hasDescender = true;
+    }
+    // 常见字体：大写/上伸约 0.72em，x 高度约 0.50em，下伸约 0.20em；中文墨迹约 0.80em
+    const double emSpan = (hasTall ? 0.72 : 0.50) + (hasDescender ? 0.20 : 0.0);
+    return height / emSpan * 0.80;
+}
+
 // 去掉空白和标点，OCR 的标点抖动不应该影响回声判断
 QString EchoKey(const QString &text)
 {
@@ -359,7 +387,7 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
     fontHeights.reserve(rows.size());
     for (int i = 0; i < rows.size(); ++i) {
         heights.append(rows.at(i).y1 - rows.at(i).y0);
-        fontHeights.append(RowFontHeight(rows.at(i)));
+        fontHeights.append(ComparableFontHeight(rows.at(i)));
     }
     std::sort(heights.begin(), heights.end());
     std::sort(fontHeights.begin(), fontHeights.end());
@@ -413,7 +441,7 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
         if (row.x0 < below->x0 - medHeight * 1.5 || row.x0 > below->x0 + medHeight * 0.75)
             return false;
         if (belowFont)
-            *belowFont = RowFontHeight(*below);
+            *belowFont = ComparableFontHeight(*below);
         return true;
     };
 
@@ -476,7 +504,7 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
         // 群聊昵称行必须先单独识别，避免被下面的“同气泡续行”逻辑拼进上一条消息
         bool messageStart = false;
         if (side == QStringLiteral("L") && groupHint != 0) {
-            const double rowFont = RowFontHeight(row);
+            const double rowFont = ComparableFontHeight(row);
             const QString name = LooksLikeName(text, rowFont, bodyHeight);
             double belowFont = 0;
             // 字号判断外再确认真实位置：昵称必须紧贴在正文左上方，并且比紧邻下方那行正文更小
