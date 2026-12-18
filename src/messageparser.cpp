@@ -591,43 +591,46 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
     QStringList output;
     for (int i = 0; i < blocks.size(); ++i) {
         const Block &block = blocks.at(i);
-        // 引用回复的气泡里，引用框文字比正文小一号，格式为「原发言人：原话」。
-        // 把引用行从正文里拆出来单独标记，避免模型把引用内容当成发送者刚说的话
-        double maxFont = 0;
-        for (int j = 0; j < block.fonts.size(); ++j)
-            maxFont = qMax(maxFont, block.fonts.at(j));
+        // 引用固定在气泡正文下方：从正文下面新起一行，开头是「原发言人：原话」，
+        // 字体比正文小一号；引用原话折行后的续行没有昵称前缀，也算引用。
+        // 从正文之后按顺序找第一条符合条件的行，找到后它到最后一行都算引用
         QStringList bodyLines;
         QStringList quoteLines;
-        double quoteFont = 0;
-        for (int j = 0; j < block.lines.size(); ++j) {
-            const QString line = block.lines.at(j).trimmed();
-            const double font = block.fonts.value(j, 0);
-            bool isQuote = false;
-            if (block.lines.size() >= 2 && maxFont > 0 && font > 0 && font < maxFont * 0.96) {
-                if (!quoteLines.isEmpty() && quoteFont > 0
-                    && qAbs(font - quoteFont) <= maxFont * 0.12) {
-                    // 引用原话折行后不再带「昵称：」前缀，跟在引用行后面
-                    isQuote = true;
-                } else {
-                    int sep = line.indexOf(QChar(0xFF1A));
-                    if (sep <= 0 || sep > 14)
-                        sep = line.indexOf(QLatin1Char(':'));
-                    if (sep > 0 && sep <= 14 && sep + 1 < line.size()) {
-                        const QString speaker = line.left(sep).trimmed();
-                        const QString content = line.mid(sep + 1).trimmed();
-                        if (!content.isEmpty()
-                            && !LooksLikeName(speaker, font, bodyHeight).isEmpty())
-                            isQuote = true;
-                    }
+        if (block.lines.size() >= 2) {
+            double maxFont = 0;
+            for (int j = 0; j < block.fonts.size(); ++j)
+                maxFont = qMax(maxFont, block.fonts.at(j));
+            int quoteStart = -1;
+            for (int j = 1; j < block.lines.size(); ++j) {
+                const QString line = block.lines.at(j).trimmed();
+                const double font = block.fonts.value(j, 0);
+                if (maxFont <= 0 || font <= 0 || font >= maxFont * 0.96)
+                    continue;
+                int sep = line.indexOf(QChar(0xFF1A));
+                if (sep <= 0 || sep > 14)
+                    sep = line.indexOf(QLatin1Char(':'));
+                if (sep <= 0 || sep > 14 || sep + 1 >= line.size())
+                    continue;
+                const QString speaker = line.left(sep).trimmed();
+                const QString content = line.mid(sep + 1).trimmed();
+                if (!content.isEmpty()
+                    && !LooksLikeName(speaker, font, bodyHeight).isEmpty()) {
+                    quoteStart = j;
+                    break;
                 }
             }
-            if (isQuote) {
-                quoteLines.append(line);
-                quoteFont = font;
+            if (quoteStart > 0) {
+                for (int j = 0; j < quoteStart; ++j)
+                    bodyLines.append(block.lines.at(j).trimmed());
+                for (int j = quoteStart; j < block.lines.size(); ++j)
+                    quoteLines.append(block.lines.at(j).trimmed());
             } else {
-                bodyLines.append(line);
-                quoteFont = 0;
+                for (int j = 0; j < block.lines.size(); ++j)
+                    bodyLines.append(block.lines.at(j).trimmed());
             }
+        } else {
+            for (int j = 0; j < block.lines.size(); ++j)
+                bodyLines.append(block.lines.at(j).trimmed());
         }
         const QString body = bodyLines.join(QLatin1Char(' ')).trimmed();
         const QString quote = quoteLines.join(QLatin1Char(' ')).trimmed();
