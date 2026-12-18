@@ -24,7 +24,7 @@
     "reasoning_model": "deepseek-reasoner",
     "api_key": "",
     "temperature": 0.85,
-    "history_limit": 8,
+    "history_limit": 16,
     "max_reply_chars": 80,
     "model_poll_ms": 2000,
     "request_timeout_ms": 45000,
