@@ -14,6 +14,8 @@ struct Block
 {
     QString side;
     QStringList lines;
+    // 每一行对应的字高，用来区分正文和字号更小的引用框
+    QList<double> fonts;
     double y1 = 0;
     // 气泡首行的左边界，用于识别同一气泡的折行
     double x0 = 0;
@@ -535,6 +537,7 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
             if (!last.standalone && lineGap >= 0 && lineGap < medHeight * 0.95
                 && qAbs(row.x0 - last.x0) <= qMax(10.0, medHeight * 0.7)) {
                 last.lines.append(text);
+                last.fonts.append(ComparableFontHeight(row));
                 last.y1 = row.y1;
                 continue;
             }
@@ -545,6 +548,7 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
                 && (row.y0 - blocks.at(blocks.size() - 1).y1) < medHeight * 1.6) {
                 Block &last = blocks[blocks.size() - 1];
                 last.lines.append(text);
+                last.fonts.append(ComparableFontHeight(row));
                 last.y1 = row.y1;
             }
             continue;
@@ -566,11 +570,13 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
             && (row.y0 - blocks.at(blocks.size() - 1).y1) < gap) {
             Block &last = blocks[blocks.size() - 1];
             last.lines.append(text);
+            last.fonts.append(ComparableFontHeight(row));
             last.y1 = row.y1;
         } else {
             Block block;
             block.side = side;
             block.lines.append(text);
+            block.fonts.append(ComparableFontHeight(row));
             block.x0 = row.x0;
             block.y1 = row.y1;
             block.sender = sender;
@@ -581,15 +587,59 @@ QString MessageParser::Format(const QList<OcrRow> &rows, double width, int group
     QStringList output;
     for (int i = 0; i < blocks.size(); ++i) {
         const Block &block = blocks.at(i);
-        const QString body = block.lines.join(QLatin1Char(' ')).trimmed();
-        if (body.isEmpty())
+        // 引用回复的气泡里，引用框文字比正文小一号，格式为「原发言人：原话」。
+        // 把引用行从正文里拆出来单独标记，避免模型把引用内容当成发送者刚说的话
+        double maxFont = 0;
+        for (int j = 0; j < block.fonts.size(); ++j)
+            maxFont = qMax(maxFont, block.fonts.at(j));
+        QStringList bodyLines;
+        QStringList quoteLines;
+        double quoteFont = 0;
+        for (int j = 0; j < block.lines.size(); ++j) {
+            const QString line = block.lines.at(j).trimmed();
+            const double font = block.fonts.value(j, 0);
+            bool isQuote = false;
+            if (block.lines.size() >= 2 && maxFont > 0 && font > 0 && font < maxFont * 0.96) {
+                if (!quoteLines.isEmpty() && quoteFont > 0
+                    && qAbs(font - quoteFont) <= maxFont * 0.12) {
+                    // 引用原话折行后不再带「昵称：」前缀，跟在引用行后面
+                    isQuote = true;
+                } else {
+                    int sep = line.indexOf(QChar(0xFF1A));
+                    if (sep <= 0 || sep > 14)
+                        sep = line.indexOf(QLatin1Char(':'));
+                    if (sep > 0 && sep <= 14 && sep + 1 < line.size()) {
+                        const QString speaker = line.left(sep).trimmed();
+                        const QString content = line.mid(sep + 1).trimmed();
+                        if (!content.isEmpty()
+                            && !LooksLikeName(speaker, font, bodyHeight).isEmpty())
+                            isQuote = true;
+                    }
+                }
+            }
+            if (isQuote) {
+                quoteLines.append(line);
+                quoteFont = font;
+            } else {
+                bodyLines.append(line);
+                quoteFont = 0;
+            }
+        }
+        const QString body = bodyLines.join(QLatin1Char(' ')).trimmed();
+        const QString quote = quoteLines.join(QLatin1Char(' ')).trimmed();
+        if (body.isEmpty() && quote.isEmpty())
             continue;
         QString prefix;
         if (block.side == QStringLiteral("R"))
             prefix = QStringLiteral("我：");
         else
             prefix = (block.sender.isEmpty() ? QStringLiteral("对方") : block.sender) + QStringLiteral("：");
-        output.append(prefix + body);
+        QString content = body;
+        if (!quote.isEmpty()) {
+            const QString marker = QStringLiteral("（引用 %1）").arg(quote);
+            content = content.isEmpty() ? marker : content + marker;
+        }
+        output.append(prefix + content);
     }
     return output.join(QLatin1Char('\n'));
 }

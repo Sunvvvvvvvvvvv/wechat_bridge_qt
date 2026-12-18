@@ -185,11 +185,46 @@ bool LooksLikeMeta(const QString &text)
     return words.match(text).hasMatch();
 }
 
-// 微信“引用回复”会把被引用的话一起放进气泡，形如
-// “群友-群名：主人昵称：截图没有，爱信不信。私信我确实发了”，其中“主人昵称：”引用的是我自己的发言。
-// 返回去掉引用段后对方真正说的话；整条都是引用时返回空
+// 微信“引用回复”会把被引用的话一起放进气泡：
+// 新版格式由解析器标成“（引用 原发言人：原话）”；老格式是行内“主人昵称：原话”。
+// 返回去掉对本人引用后对方真正说的话；整条都是引用时返回空
 QString StripQuotedSelf(const QString &line, const QStringList &owners)
 {
+    QString text = line;
+    static const QRegularExpression spaces(QStringLiteral("\\s+"));
+    // 解析器标出的引用段：引用的是本人发言时整段去掉（原话已经在自己的上下文里），
+    // 引用别人时保留，让模型知道对方在回复谁
+    static const QRegularExpression quotedMarker(
+        QStringLiteral("（引用\\s*([^：:）]{1,16})[：:][^）]*）"));
+    int markerOffset = 0;
+    while (true) {
+        const QRegularExpressionMatch hit = quotedMarker.match(text, markerOffset);
+        if (!hit.hasMatch())
+            break;
+        QString speaker = hit.captured(1);
+        speaker.remove(spaces);
+        bool self = false;
+        for (int i = 0; i < owners.size(); ++i) {
+            QString owner = owners.at(i).trimmed();
+            owner.remove(spaces);
+            if (owner.size() < 2)
+                continue;
+            if (speaker.compare(owner, Qt::CaseInsensitive) == 0
+                || speaker.contains(owner, Qt::CaseInsensitive)
+                || owner.contains(speaker, Qt::CaseInsensitive)) {
+                self = true;
+                break;
+            }
+        }
+        if (!self) {
+            markerOffset = hit.capturedEnd();
+            continue;
+        }
+        text.remove(hit.capturedStart(), hit.capturedLength());
+        markerOffset = hit.capturedStart();
+    }
+    text = text.trimmed();
+
     static const QRegularExpression stop(QStringLiteral("[。！？!?\\.；;]"));
     for (int i = 0; i < owners.size(); ++i) {
         const QString name = owners.at(i).trimmed();
@@ -208,18 +243,18 @@ QString StripQuotedSelf(const QString &line, const QStringList &owners)
         // 要么紧跟发送者的“昵称：”之后；不能是正文中间的普通文字
         int offset = 0;
         while (true) {
-            const QRegularExpressionMatch hit = nameColon.match(line, offset);
+            const QRegularExpressionMatch hit = nameColon.match(text, offset);
             if (!hit.hasMatch())
                 break;
             const int start = hit.capturedStart();
             bool quotePos = start == 0;
             int pos = start - 1;
             bool mention = false;
-            while (pos >= 0 && line.at(pos).isSpace())
+            while (pos >= 0 && text.at(pos).isSpace())
                 --pos;
-            if (pos >= 0 && (line.at(pos) == QLatin1Char('@') || line.at(pos) == QChar(0xFF20)))
+            if (pos >= 0 && (text.at(pos) == QLatin1Char('@') || text.at(pos) == QChar(0xFF20)))
                 mention = true;
-            if (pos >= 0 && (line.at(pos) == QLatin1Char(':') || line.at(pos) == QChar(0xFF1A)))
+            if (pos >= 0 && (text.at(pos) == QLatin1Char(':') || text.at(pos) == QChar(0xFF1A)))
                 quotePos = true;
             // “@我的昵称：”是艾特别人，不是微信引用；直接按普通消息处理
             if (mention) {
@@ -231,17 +266,19 @@ QString StripQuotedSelf(const QString &line, const QStringList &owners)
                 continue;
             }
             // 引用段以第一个句末标点结束，后面的内容才是对方真正说的话
-            const QRegularExpressionMatch stopMatch = stop.match(line, hit.capturedEnd());
+            const QRegularExpressionMatch stopMatch = stop.match(text, hit.capturedEnd());
             if (!stopMatch.hasMatch()) {
                 // 没有句末标点时不冒险整条丢掉，保留原文避免漏掉正常的@或聊天内容
-                return line;
+                return text;
             }
-            const QString rest = line.mid(stopMatch.capturedEnd()).trimmed();
+            const QString rest = text.mid(stopMatch.capturedEnd()).trimmed();
             // 整条都是引用且后面没有实际内容时才丢弃
             return MessageParser::CoreChars(rest).isEmpty() ? QString() : rest;
         }
     }
-    return line;
+    if (text.endsWith(QChar(0xFF1A)) || text.endsWith(QLatin1Char(':')))
+        return QString();
+    return text;
 }
 
 // 同一批新消息合并成一次模型请求：去掉完全重复的行后按原顺序交给模型。
